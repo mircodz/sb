@@ -1,0 +1,33 @@
+name: claude-code-sandbox
+
+filesystem:
+  allow:
+    - { path: "./project",        mode: rw }
+    - { path: "/usr",             mode: ro }
+    - { path: "/lib",             mode: ro }
+    - { path: "/lib64",           mode: ro }
+    - { path: "/bin",             mode: ro }
+    - { path: "/sbin",            mode: ro }
+    - { path: "/etc/resolv.conf", mode: ro }
+    - { path: "/etc/ssl",         mode: ro }
+    - { path: "/etc/ca-certificates", mode: ro }
+    - { path: "/etc/hosts",       mode: ro }
+    - { path: "/etc/nsswitch.conf", mode: ro }
+  tmpfs:
+    - /tmp
+
+network:
+  default: deny                 # deny | allow
+  allow:
+    - host: "google.com"
+      ports: [443]
+
+syscalls:
+  default: allow
+  deny: [ ptrace, mount, reboot ]
+  on_violation: errno
+
+monitor:
+  syscalls: true
+  network: true
+  flows: true
