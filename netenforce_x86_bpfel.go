@@ -26,10 +26,11 @@ type netenforceLpmV6Key struct {
 }
 
 type netenforceNetcfg struct {
-	_               structs.HostLayout
-	Enabled         uint8
-	DefaultAllow    uint8
-	DnsRedirectPort uint16
+	_                 structs.HostLayout
+	Enabled           uint8
+	DefaultAllow      uint8
+	DnsRedirectPort   uint16
+	HttpsRedirectPort uint16
 }
 
 type netenforcePortset struct {

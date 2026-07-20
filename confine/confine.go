@@ -52,6 +52,10 @@ type Spec struct {
 	Dev      bool     // provide a minimal /dev (default true via NewSpec)
 	ShareNet bool     // keep host network namespace (true = don't isolate net)
 	Hostname string   // optional hostname inside the sandbox
+
+	// Seccomp, if non-nil, installs a syscall filter in the child just before
+	// exec (after no_new_privs). Carried to the child via the JSON payload.
+	Seccomp *SeccompPolicy
 }
 
 // NewSpec returns a Spec with sensible defaults: fresh /proc and /dev, network

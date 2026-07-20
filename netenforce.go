@@ -15,6 +15,12 @@ import (
 type netEnforcer struct {
 	objs  netenforceObjects
 	links []link.Link
+	cfg   netenforceNetcfg // current config, mutated incrementally
+}
+
+// writeCfg persists the current cfg into the eBPF map (single entry).
+func (ne *netEnforcer) writeCfg() error {
+	return ne.objs.NetCfg.Update(uint32(0), &ne.cfg, ebpf.UpdateAny)
 }
 
 // setupNetEnforce loads the programs, programs the allowlist + config from the
@@ -37,8 +43,8 @@ func setupNetEnforce(cfg *Config, cgroupPath string) (*netEnforcer, error) {
 	if cfg.Network.Default == "allow" {
 		defaultAllow = 1
 	}
-	c := netenforceNetcfg{Enabled: 1, DefaultAllow: defaultAllow}
-	if err := ne.objs.NetCfg.Update(uint32(0), &c, ebpf.UpdateAny); err != nil {
+	ne.cfg = netenforceNetcfg{Enabled: 1, DefaultAllow: defaultAllow}
+	if err := ne.writeCfg(); err != nil {
 		ne.objs.Close()
 		return nil, fmt.Errorf("set net cfg: %w", err)
 	}
@@ -84,16 +90,19 @@ func setupNetEnforce(cfg *Config, cgroupPath string) (*netEnforcer, error) {
 	return ne, nil
 }
 
-// SetDNSRedirectPort programs the eBPF config so that :53 traffic from the
-// sandbox cgroup is redirected to 127.0.0.1:<port> (our per-sandbox DNS proxy).
-// Must be called after setupNetEnforce and before/at launch.
-func (ne *netEnforcer) SetDNSRedirectPort(port uint16, defaultAllow bool) error {
-	da := uint8(0)
-	if defaultAllow {
-		da = 1
-	}
-	c := netenforceNetcfg{Enabled: 1, DefaultAllow: da, DnsRedirectPort: port}
-	return ne.objs.NetCfg.Update(uint32(0), &c, ebpf.UpdateAny)
+// SetDNSRedirectPort programs the eBPF config so :53 traffic from the sandbox
+// cgroup is redirected to 127.0.0.1:<port>. Updates only that field.
+func (ne *netEnforcer) SetDNSRedirectPort(port uint16) error {
+	ne.cfg.DnsRedirectPort = port
+	return ne.writeCfg()
+}
+
+// SetHTTPSRedirectPort programs the eBPF config so :443 traffic from the
+// sandbox cgroup is redirected to the MITM proxy on 127.0.0.1:<port>. Updates
+// only that field so it does not clobber the DNS redirect port.
+func (ne *netEnforcer) SetHTTPSRedirectPort(port uint16) error {
+	ne.cfg.HttpsRedirectPort = port
+	return ne.writeCfg()
 }
 
 // AddIP allowlists a single resolved address (a /32 or /128) with the given

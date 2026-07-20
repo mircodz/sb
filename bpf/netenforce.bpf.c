@@ -59,7 +59,8 @@ struct {
 struct netcfg {
 	__u8  enabled;
 	__u8  default_allow;
-	__u16 dns_redirect_port; // host byte order; 0 = no DNS redirect
+	__u16 dns_redirect_port;   // host byte order; 0 = no DNS redirect
+	__u16 https_redirect_port; // host byte order; 0 = no HTTPS redirect
 };
 
 struct {
@@ -139,6 +140,19 @@ int connect4(struct bpf_sock_addr *ctx)
 			return 1; // allow the (rewritten) connection
 		}
 	}
+
+	// HTTPS redirect: send :443 to the MITM proxy on 127.0.0.1:<port>. The
+	// proxy recovers the destination hostname from the TLS SNI, so we don't
+	// need to preserve the original IP. cgroup-scoped → only this sandbox.
+	if (dport == 443) {
+		__u32 key0 = 0;
+		struct netcfg *cfg = bpf_map_lookup_elem(&net_cfg, &key0);
+		if (cfg && cfg->https_redirect_port != 0) {
+			ctx->user_ip4 = bpf_htonl(0x7f000001);
+			ctx->user_port = bpf_htons(cfg->https_redirect_port);
+			return 1;
+		}
+	}
 	return decide_v4(ctx->user_ip4, dport);
 }
 
@@ -157,6 +171,16 @@ int connect6(struct bpf_sock_addr *ctx)
 		struct netcfg *cfg = bpf_map_lookup_elem(&net_cfg, &key0);
 		if (cfg && cfg->enabled && cfg->dns_redirect_port != 0) {
 			return 0; // block v6 DNS -> glibc retries over IPv4 -> redirected
+		}
+	}
+
+	// Same for HTTPS: block v6 :443 when redirecting so the client retries over
+	// IPv4, which connect4 redirects to the proxy.
+	if (dport == 443) {
+		__u32 key0 = 0;
+		struct netcfg *cfg = bpf_map_lookup_elem(&net_cfg, &key0);
+		if (cfg && cfg->enabled && cfg->https_redirect_port != 0) {
+			return 0;
 		}
 	}
 

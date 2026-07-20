@@ -15,8 +15,29 @@ type Config struct {
 	Name       string           `yaml:"name"`
 	Filesystem FilesystemConfig `yaml:"filesystem"`
 	Network    NetworkConfig    `yaml:"network"`
+	Proxy      ProxyConfig      `yaml:"proxy"`
 	Syscalls   SyscallConfig    `yaml:"syscalls"`
 	Monitor    MonitorConfig    `yaml:"monitor"`
+}
+
+// ProxyConfig controls the MITM HTTPS proxy (L7 visibility + enforcement).
+// When Enabled, sb redirects the sandbox's :443 traffic through sb-proxy, which
+// terminates TLS and applies the L7 Rules. The proxy OWNS HTTPS policy; the
+// network section still governs non-443 / raw-socket / other-port traffic.
+type ProxyConfig struct {
+	Enabled bool        `yaml:"enabled"`
+	Default string      `yaml:"default"` // "deny" | "allow" — action when no rule matches
+	Rules   []ProxyRule `yaml:"rules"`
+}
+
+// ProxyRule matches an intercepted L7 request. All set fields must match (AND).
+// First matching rule in order wins; its Action applies.
+type ProxyRule struct {
+	Host    string   `yaml:"host"`    // glob, e.g. "api.anthropic.com" or "*.github.com"
+	Path    string   `yaml:"path"`    // glob, e.g. "/v1/*"
+	Methods []string `yaml:"methods"` // e.g. [GET, POST]; empty = any
+	GRPC    *bool    `yaml:"grpc"`    // if set, match only gRPC (or only non-gRPC)
+	Action  string   `yaml:"action"`  // "allow" | "deny"
 }
 
 type FilesystemConfig struct {
@@ -118,6 +139,20 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("syscalls.on_violation must be errno|kill|log, got %q", c.Syscalls.OnViolation)
 	}
+	// Proxy
+	switch c.Proxy.Default {
+	case "", "allow", "deny":
+	default:
+		return fmt.Errorf("proxy.default must be allow or deny, got %q", c.Proxy.Default)
+	}
+	for i, r := range c.Proxy.Rules {
+		if r.Action != "allow" && r.Action != "deny" {
+			return fmt.Errorf("proxy.rules[%d]: action must be allow or deny, got %q", i, r.Action)
+		}
+		if r.Host == "" && r.Path == "" && len(r.Methods) == 0 && r.GRPC == nil {
+			return fmt.Errorf("proxy.rules[%d]: rule matches nothing (set host/path/methods/grpc)", i)
+		}
+	}
 	return nil
 }
 
@@ -125,9 +160,6 @@ func (c *Config) validate() error {
 // whose enforcement is not yet implemented, so users aren't misled into
 // thinking a restriction is active.
 func (c *Config) warnUnenforced() {
-	warn := func(section string) {
-		fmt.Fprintf(os.Stderr, "warning: %s policy is set but NOT yet enforced (monitoring only)\n", section)
-	}
 	// Network CIDR rules ARE enforced now (cgroup/connect). Only warn about
 	// hostname rules, which need DNS snooping (task #8).
 	for _, r := range c.Network.Allow {
@@ -135,8 +167,5 @@ func (c *Config) warnUnenforced() {
 			fmt.Fprintf(os.Stderr, "warning: network host rules (%q) need DNS snooping — not yet enforced\n", r.Host)
 			break
 		}
-	}
-	if c.Syscalls.Default == "deny" || len(c.Syscalls.Deny) > 0 || len(c.Syscalls.Allow) > 0 {
-		warn("syscalls")
 	}
 }

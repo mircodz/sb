@@ -6,10 +6,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -55,6 +59,7 @@ func main() {
 	confine.MaybeChildSetup()
 
 	configPath := flag.String("config", "", "path to sandbox.yaml policy (optional)")
+	logPath := flag.String("log", "", "write event stream (JSON lines) to this file instead of stdout")
 	flag.Usage = usage
 	flag.Parse()
 	cmdArgs := flag.Args()
@@ -146,7 +151,20 @@ func main() {
 	}
 	defer nrd.Close()
 
-	out := &jsonOut{enc: json.NewEncoder(os.Stdout)}
+	// Event sink: a file (if -log) or stdout. Writing to a file keeps the
+	// terminal clean so the sandboxed program (e.g. Claude Code) can run
+	// interactively while all events are captured separately.
+	var eventW io.Writer = os.Stdout
+	if *logPath != "" {
+		f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			fatal("open log file", err)
+		}
+		defer f.Close()
+		eventW = f
+		fmt.Fprintf(os.Stderr, "events → %s\n", *logPath)
+	}
+	out := &jsonOut{enc: json.NewEncoder(eventW)}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); readSyscalls(srd, out) }()
@@ -170,11 +188,30 @@ func main() {
 				fatal("dns proxy", err)
 			}
 			defer proxy.Stop()
-			if err := ne.SetDNSRedirectPort(proxy.Port(), cfg.Network.Default == "allow"); err != nil {
+			if err := ne.SetDNSRedirectPort(proxy.Port()); err != nil {
 				fatal("set dns redirect port", err)
 			}
 			fmt.Fprintf(os.Stderr, "dns proxy on 127.0.0.1:%d (host rules enforced)\n", proxy.Port())
 		}
+	}
+
+	// MITM HTTPS proxy: if --proxy is set and enforcement is active, spawn the
+	// unprivileged sb-proxy in transparent mode, redirect the cgroup's :443
+	// traffic to it via eBPF, and inject its CA into the sandbox so the app
+	// trusts the intercepted certs. Returns the CA path to bind into confine.
+	var proxyCAPath string
+	if cfg.Proxy.Enabled && ne != nil {
+		mitm, err := startMITMProxy(cg.id, cfg)
+		if err != nil {
+			fatal("mitm proxy", err)
+		}
+		defer mitm.stop()
+		if err := ne.SetHTTPSRedirectPort(mitm.port); err != nil {
+			fatal("set https redirect port", err)
+		}
+		proxyCAPath = mitm.caPath
+		fmt.Fprintf(os.Stderr, "mitm proxy on 127.0.0.1:%d, CA %s (HTTPS intercepted, default=%s, %d rules)\n",
+			mitm.port, mitm.caPath, cfg.Proxy.Default, len(cfg.Proxy.Rules))
 	}
 
 	// 5. Launch the command in the cgroup (so its first syscall is in scope).
@@ -194,12 +231,25 @@ func main() {
 			if mnt.Mode == "rw" {
 				mode = confine.RW
 			}
-			if err := spec.AddMount(mnt.Path, mode); err != nil {
+			if err := spec.AddMount(expandHome(mnt.Path), mode); err != nil {
 				fatal("filesystem mount", err)
 			}
 		}
 		for _, t := range cfg.Filesystem.Tmpfs {
 			spec.AddTmpfs(t)
+		}
+		// Syscall enforcement via seccomp, compiled from the config.
+		if sc := buildSeccomp(cfg); sc != nil {
+			spec.Seccomp = sc
+			fmt.Fprintf(os.Stderr, "seccomp: mode=%s, %d syscalls, on_violation=%s\n",
+				cfg.Syscalls.Default, len(sc.Syscalls), cfg.Syscalls.OnViolation)
+		}
+		// If MITM proxy is active, bind its CA into the sandbox (read-only) so
+		// the app can trust the intercepted certs.
+		if proxyCAPath != "" {
+			if err := spec.AddMount(proxyCAPath, confine.RO); err != nil {
+				fatal("bind proxy CA", err)
+			}
 		}
 		prep, err := spec.PrepareCmd(cmdArgs)
 		if err != nil {
@@ -209,7 +259,11 @@ func main() {
 		// Merge the cgroup placement into confine's namespace SysProcAttr.
 		prep.SysProcAttr.UseCgroupFD = true
 		prep.SysProcAttr.CgroupFD = int(cgFD.Fd())
-		cmd = &exec.Cmd{Path: prep.Path, Args: prep.Args, Env: prep.Env, SysProcAttr: prep.SysProcAttr}
+		env := prep.Env
+		if proxyCAPath != "" {
+			env = append(env, caEnvForSandbox(proxyCAPath)...)
+		}
+		cmd = &exec.Cmd{Path: prep.Path, Args: prep.Args, Env: env, SysProcAttr: prep.SysProcAttr}
 		fmt.Fprintf(os.Stderr, "filesystem sandbox: %d mounts\n", len(cfg.Filesystem.Allow))
 	} else {
 		cmd = exec.Command(cmdArgs[0], cmdArgs[1:]...)
@@ -217,8 +271,18 @@ func main() {
 			UseCgroupFD: true,
 			CgroupFD:    int(cgFD.Fd()),
 		}
+		if proxyCAPath != "" {
+			cmd.Env = append(os.Environ(), caEnvForSandbox(proxyCAPath)...)
+		}
 	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr
+	// Child stdio: if events go to a file, the child can own the real stdout;
+	// otherwise events use stdout so the child's stdout is redirected to stderr
+	// to avoid interleaving with the JSON stream.
+	if *logPath != "" {
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	} else {
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr
+	}
 
 	// Ctrl-C forwards to teardown by unblocking the run below is unnecessary;
 	// signal handling stops the readers if the user interrupts.
@@ -379,6 +443,62 @@ func cstr(b []byte) string {
 		}
 	}
 	return string(b)
+}
+
+// buildSeccomp compiles the config's syscall policy into a confine.SeccompPolicy,
+// resolving syscall names → x86_64 numbers. Returns nil if there's nothing to
+// enforce (default allow with no deny list). Unknown syscall names are warned
+// and skipped so a portable config doesn't hard-fail.
+func buildSeccomp(cfg *Config) *confine.SeccompPolicy {
+	names := cfg.Syscalls.Deny
+	mode := confine.DefaultAllow
+	if cfg.Syscalls.Default == "deny" {
+		names = cfg.Syscalls.Allow
+		mode = confine.DefaultDeny
+	}
+	if mode == confine.DefaultAllow && len(names) == 0 {
+		return nil // nothing to enforce
+	}
+
+	var nums []uint32
+	for _, n := range names {
+		if nr, ok := syscallNumber(n); ok {
+			nums = append(nums, nr)
+		} else {
+			fmt.Fprintf(os.Stderr, "seccomp: unknown syscall %q, skipping\n", n)
+		}
+	}
+
+	viol := confine.ViolationErrno
+	switch cfg.Syscalls.OnViolation {
+	case "kill":
+		viol = confine.ViolationKill
+	case "log":
+		viol = confine.ViolationLog
+	}
+	return &confine.SeccompPolicy{Mode: mode, Syscalls: nums, Violation: viol}
+}
+
+// expandHome resolves a leading "~" to the invoking user's home directory.
+// Under sudo it prefers SUDO_USER's home so `~/.claude` points at the real
+// user's config, not root's.
+func expandHome(p string) string {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p
+	}
+	home := os.Getenv("HOME")
+	if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" {
+		if u, err := user.Lookup(sudoUser); err == nil {
+			home = u.HomeDir
+		}
+	}
+	if home == "" {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	return filepath.Join(home, p[2:])
 }
 
 func fatal(msg string, err error) {

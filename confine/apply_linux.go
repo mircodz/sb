@@ -245,6 +245,16 @@ func MaybeChildSetup() {
 		fatalChild("drop capabilities", err)
 	}
 
+	// 4. Install the seccomp syscall filter LAST (after no_new_privs + cap
+	//    drop, and after all our own privileged mount/setup syscalls are done —
+	//    so the filter can restrict the target without blocking our setup).
+	//    The filter is inherited across the exec and can only be tightened.
+	if p.Spec.Seccomp != nil {
+		if err := p.Spec.Seccomp.apply(); err != nil {
+			fatalChild("apply seccomp", err)
+		}
+	}
+
 	// exec the real command; on success this replaces the process image.
 	path, err := findExec(p.Command[0])
 	if err != nil {

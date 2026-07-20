@@ -101,6 +101,17 @@ func syscallName(nr uint64) string {
 	return "sys_" + itoa(nr)
 }
 
+// syscallNumber resolves a syscall name to its x86_64 number using the reverse
+// of the syscallNames table. Returns (nr, true) on success.
+func syscallNumber(name string) (uint32, bool) {
+	for nr, n := range syscallNames {
+		if n == name {
+			return uint32(nr), true
+		}
+	}
+	return 0, false
+}
+
 func itoa(n uint64) string {
 	if n == 0 {
 		return "0"
