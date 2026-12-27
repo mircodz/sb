@@ -1,6 +1,6 @@
 # Tether
 
-An experimental Rust rewrite of `sb`. The original Linux Go implementation is still here for reference. Its YAML configuration and proxy are not part of the Rust runner yet.
+Tether is an experimental Rust sandbox for running commands offline in a writable workspace on macOS and Linux.
 
 ## Try it on macOS or Linux
 
