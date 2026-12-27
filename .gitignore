@@ -1,3 +1,5 @@
+/target/
+
 # Build output (both binaries)
 /sb
 /sb-proxy
