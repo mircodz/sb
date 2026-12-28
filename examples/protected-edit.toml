@@ -1,0 +1,4 @@
+[filesystem]
+workspace = "read-write"
+deny = [".env", ".git/config", "private"]
+scratch = ["build", "cache"]

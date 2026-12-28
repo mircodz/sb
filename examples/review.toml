@@ -1,0 +1,3 @@
+[filesystem]
+workspace = "read-only"
+scratch = ["reports"]

@@ -13,6 +13,25 @@ cargo test --locked
 
 Without `--config`, the workspace is **writable**, including hidden files. Use disposable directories and trusted standard input, output and error streams; those are inherited. The launcher clears the environment, provides a system-only `PATH` and temporary `HOME` and `TMPDIR`, and waits for the foreground child. Use `--` before the command; Tether does not add a shell.
 
+## Example policies
+
+Use the files in [`examples/`](examples/) from the repository root with a **separate** workspace. The config itself must stay outside the workspace and all grants.
+
+- [`review.toml`](examples/review.toml) keeps the workspace read-only and provides temporary storage in `TETHER_SCRATCH_0`. Read-only does not hide secrets.
+- [`protected-edit.toml`](examples/protected-edit.toml) allows edits except to `.env`, `.git/config` and `private/`. All three must exist.
+- [`profiles.toml`](examples/profiles.toml) protects the same paths in both `review` and `edit` modes. Select one with `--profile`.
+- [`npm-metadata.toml`](examples/npm-metadata.toml) allows the broker to fetch TypeScript's latest metadata. It does not give `npm` direct network access.
+
+```sh
+work=$(mktemp -d) && work=$(realpath "$work") || exit 1
+mkdir "$work/.git" "$work/private"
+touch "$work/.env" "$work/.git/config"
+./target/debug/tether validate --workspace "$work" --config examples/protected-edit.toml
+./target/debug/tether explain --workspace "$work" --config examples/profiles.toml --profile review
+./target/debug/tether run --workspace "$work" --config examples/review.toml --offline -- \
+  /bin/sh -ec 'echo hello > "$TETHER_SCRATCH_0/report"; cat "$TETHER_SCRATCH_0/report"'
+```
+
 ## Run with a read-only project and a writable output
 
 ```sh

@@ -1,0 +1,7 @@
+[profiles.review.filesystem]
+workspace = "read-only"
+deny = [".env", ".git/config", "private"]
+
+[profiles.edit.filesystem]
+workspace = "read-write"
+deny = [".env", ".git/config", "private"]

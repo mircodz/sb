@@ -1,0 +1,16 @@
+[filesystem]
+workspace = "read-only"
+
+[network]
+default = "deny"
+allow = [{ host = "registry.npmjs.org", ports = [443] }]
+
+[proxy]
+default = "deny"
+
+[[proxy.rules]]
+host = "registry.npmjs.org"
+methods = ["GET"]
+path = "/typescript/latest"
+grpc = false
+action = "allow"
