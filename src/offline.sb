@@ -15,5 +15,4 @@
 
 (allow file-read* file-write*
     (literal "/dev/null")
-    (subpath (param "WORKSPACE"))
     (subpath (param "SCRATCH")))
